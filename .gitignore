@@ -1,0 +1,11 @@
+/target
+/dist
+/node_modules
+/artifacts
+*.oiplugin
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+/.publish

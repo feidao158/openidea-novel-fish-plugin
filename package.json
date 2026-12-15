@@ -1,0 +1,16 @@
+{
+  "name": "openidea-novel-fish-reader",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev": "node tools/serve.mjs",
+    "test": "node tests/core.test.mjs",
+    "test:browser": "node tests/reader.browser.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
+  }
+}

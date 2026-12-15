@@ -1,0 +1,10 @@
+Novel Fish
+Copyright 2026 feidao158
+
+This product includes the OpenIDEA Rust/WASM plugin SDK, licensed under
+the Apache License, Version 2.0.
+OpenIDEA: Copyright OpenIDEA contributors.
+https://github.com/l0ng-ai/openidea
+
+Additional Rust dependencies and their versions are listed in Cargo.lock.
+Their respective licenses and copyright notices apply to those components.

@@ -1,0 +1,80 @@
+id = "feidao158.novel-fish"
+name = "摸鱼阅读 · Novel Fish"
+icon = "icons/book.svg"
+version = "0.1.0"
+description = "侧边栏小说阅读器，支持整行滚动、Vim 快捷键、断点续读，以及 OSS/COS/S3 自动云同步。"
+authors = ["feidao158"]
+homepage = "https://github.com/feidao158/openidea-novel-fish-plugin"
+license = "Apache-2.0"
+description-file = "docs/marketplace.md"
+change-notes-file = "CHANGELOG.md"
+# Marketplace categories (up to 3): languages, themes, icon-themes, linters,
+# vcs, ai, frameworks, tools, other.
+categories = ["tools"]
+engines.openidea = "^1.23"
+# Built by the CLI. Startup activation restores optional background synchronization.
+wasm = "dist/plugin.wasm"
+activation = ["on-startup-finished"]
+
+# What the code may do. The user approves these when installing.
+[capabilities]
+required = ["storage"]
+optional = ["net:*.aliyuncs.com", "net:*.myqcloud.com", "net:ask"]
+
+[capabilities.reasons]
+storage = "在本机保存字体设置、书架中各本小说的正文和阅读位置，以便切换小说及重启后继续阅读。"
+"net:*.aliyuncs.com" = "启用云同步后，连接你配置的阿里云 OSS，自动同步小说、设置与阅读位置。"
+"net:*.myqcloud.com" = "启用云同步后，连接你配置的腾讯云 COS，自动同步小说、设置与阅读位置。"
+"net:ask" = "启用云同步后，访问你配置的 S3 兼容对象存储；首次访问新主机由 IDE 询问授权。"
+
+[[contributes.views]]
+id = "reader"
+title = "摸鱼阅读"
+icon = "icons/book.svg"
+location = "right"
+web = "web/index.html"
+header = "none"
+
+[[contributes.commands]]
+id = "open-reader"
+title = "摸鱼阅读：打开阅读器"
+category = "摸鱼阅读"
+
+[[contributes.commands]]
+id = "scroll-down"
+title = "摸鱼阅读：向下滚动一行"
+category = "摸鱼阅读"
+
+[[contributes.commands]]
+id = "scroll-up"
+title = "摸鱼阅读：向上滚动一行"
+category = "摸鱼阅读"
+
+[[contributes.commands]]
+id = "next-page"
+title = "摸鱼阅读：下一页"
+category = "摸鱼阅读"
+
+[[contributes.commands]]
+id = "previous-page"
+title = "摸鱼阅读：上一页"
+category = "摸鱼阅读"
+
+[[contributes.commands]]
+id = "next-chapter"
+title = "摸鱼阅读：下一章"
+category = "摸鱼阅读"
+
+[[contributes.commands]]
+id = "previous-chapter"
+title = "摸鱼阅读：上一章"
+category = "摸鱼阅读"
+
+[[contributes.keymaps]]
+command = "open-reader"
+key = "Ctrl+Alt+R"
+mac = "Meta+Alt+R"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open-reader"
