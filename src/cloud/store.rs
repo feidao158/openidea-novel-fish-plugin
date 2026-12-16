@@ -231,7 +231,7 @@ impl Store {
             url,
             headers: headers.into_iter().collect(),
             body,
-            timeout_ms: Some(12000),
+            timeout_ms: Some(4000),
         })
     }
 
@@ -258,8 +258,7 @@ impl Store {
         } else {
             self.request_headers(method, key, query, body, OffsetDateTime::now_utc(), headers)?
         };
-        // Each bridge step performs at most one request. A task permits bounded network I/O.
-        let _task = host::begin_task("阅读器后台同步", true);
+        // One bounded request per step fits the host's normal 5 s budget without a status-bar task.
         let response = host::fetch(&request)
             .map_err(|error| super::diagnostics::transport(&self.0, &request, error))?;
         if (200..300).contains(&response.status)

@@ -16,7 +16,7 @@
 - 面板进出、选项切换、切书和切章带有短过渡，支持系统“减少动态效果”。正文过渡只改变透明度，滚动继续对齐完整行。
 - 云同步配置一次后自动运行，重启无需解锁；断网时继续本地阅读，网络恢复后自动重试。宿主定时任务不依赖侧栏一直打开。
 - 自动扫描指定云端 TXT 目录。通过云控制台或其他工具上传的小说会自动加入书架，内容变化会作为新版本加入。
-- 阅读区用低调云图标表示同步状态，详情放在设置中；后台错误不弹窗、不抢焦点、不打断阅读。
+- 阅读区用低调云图标表示同步状态，详情放在设置中；后台同步不显示 IDE 状态栏进度条，错误不弹窗、不抢焦点、不打断阅读。
 
 ## 安装与使用
 
@@ -54,9 +54,9 @@ openidea-plugin link
 
 Endpoint 支持区域域名或已经包含 Bucket 的域名，不能带路径、查询参数或用户名密码。临时凭据可填写 Session Token，过期后需要更换。通用 S3 使用 AWS Signature V4；兼容厂商需要按实际接口验证。
 
-默认扫描 **novels/** 目录，插件自身的同步数据放在 **novel-fish/v1/** 中。可以从云控制台或其他工具直接上传普通 TXT 到 novels/，无需转换格式。目录递归扫描，以 / 结尾；留空可关闭外部 TXT 扫描。插件每分钟检查云端变化，未变化的文件不会重复下载。支持 UTF-8、带 BOM 的 UTF-16 和 GBK/GB18030，解码后的正文仍限 8 MiB。普通文件更新后按内容识别为新书，旧版和旧进度保留。
+默认扫描 **novels/** 目录，插件自身的同步数据放在 **novel-fish/v1/** 中。可以从云控制台或其他工具直接上传普通 TXT 到 novels/，无需转换格式。目录递归扫描，以 / 结尾；留空可关闭外部 TXT 扫描。无本地变更时，插件每 **5 分钟**检查云端变化，未变化的文件不会重复下载。支持 UTF-8、带 BOM 的 UTF-16 和 GBK/GB18030，解码后的正文仍限 8 MiB。普通文件更新后按内容识别为新书，旧版和旧进度保留。
 
-阅读进度与排版在本地保存后合并上传，一般约 15 秒触发；启动和联网恢复时自动检查。正文按 SHA-256 指纹分块，同一连接中的已上传正文不会因为翻页重新上传。插件启动后注册宿主定时任务，关闭侧栏也会继续同步；退出 IDE、禁用插件或关闭所有相关窗口后停止，下一次启动恢复。首次大书架同步可能需要较长时间，状态可在同步页查看。
+阅读进度与排版在本地保存后合并上传，一般从首次待同步变更起约 **1 分钟**触发，持续翻页不会无限推迟。插件启动和保存云连接后自动检查；短暂切回窗口、重新打开侧栏或联网事件会遵守最近同步的等待间隔。同步失败后从 1 分钟开始退避重试，最长等待 5 分钟。正文按 SHA-256 指纹分块，同一连接中的已上传正文不会因为翻页重新上传。插件启动后注册宿主定时任务，关闭侧栏也会继续同步；退出 IDE、禁用插件或关闭所有相关窗口后停止，下一次启动恢复。后台请求不创建 IDE 状态栏进度任务；首次大书架同步可能需要较长时间，状态可在同步页查看，也可点击“立即同步”。
 
 多设备书架合并；进度、排版与最近阅读状态采用带设备标识的版本顺序，较新的编辑生效，允许向前回读。同本书的不同历史位置最多保留 8 个版本。启动后尚未开始操作时可恢复云端断点；阅读过程中远端变化不会强制跳转，切换或重新打开后使用已合并的位置。设备系统时间应保持正常；相同时间以版本序号和设备标识确定稳定顺序。
 
@@ -86,10 +86,10 @@ Endpoint 支持区域域名或已经包含 Bucket 的域名，不能带路径、
 
 目前已通过独立密码计算向量、模拟对象存储和浏览器测试，并在一次真实阿里云 OSS 只读列举中取得 HTTP 200。**真实云端写入、复制、删除、完整同步及 COS/S3 联调仍未验证**。模拟测试不代表所有 S3 兼容服务已验证。
 
-本地安装包位于 `dist/feidao158.novel-fish-0.1.0.oiplugin`，也可通过 Settings → Plugins 中的本地安装入口选择它。重新生成供本地测试的未签名安装包：
+本地安装包位于 `dist/feidao158.novel-fish-0.1.1.oiplugin`，也可通过 Settings → Plugins 中的本地安装入口选择它。重新生成供本地测试的未签名安装包：
 
 ```sh
-openidea-plugin pack --out dist/feidao158.novel-fish-0.1.0.oiplugin
+openidea-plugin pack --out dist/feidao158.novel-fish-0.1.1.oiplugin
 ```
 
 ## 快捷键
@@ -150,8 +150,8 @@ npm run test:browser
 
 ```sh
 openidea-plugin build
-openidea-plugin pack . --key /path/outside/repository/feidao158.key --publisher feidao158 --out dist/feidao158.novel-fish-0.1.0.oiplugin
-openidea-plugin check dist/feidao158.novel-fish-0.1.0.oiplugin
+openidea-plugin pack . --key /path/outside/repository/feidao158.key --publisher feidao158 --out dist/feidao158.novel-fish-0.1.1.oiplugin
+openidea-plugin check dist/feidao158.novel-fish-0.1.1.oiplugin
 ```
 
 向 [OpenIDEA 社区注册表](https://github.com/l0ng-ai/openidea-plugins) 提交 publishers/feidao158.toml 和 plugins/feidao158.novel-fish.toml，由维护者审核并合并。合并后官方索引通常在一小时内更新，可在 Settings → Plugins 中重新扫描。流程参考 [官方发布文档](https://openidea.sh/en/plugins/publishing/marketplace)。

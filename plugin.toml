@@ -1,7 +1,7 @@
 id = "feidao158.novel-fish"
 name = "摸鱼阅读 · Novel Fish"
 icon = "icons/book.svg"
-version = "0.1.0"
+version = "0.1.1"
 description = "侧边栏小说阅读器，支持整行滚动、Vim 快捷键、断点续读，以及 OSS/COS/S3 自动云同步。"
 authors = ["feidao158"]
 homepage = "https://github.com/feidao158/openidea-novel-fish-plugin"

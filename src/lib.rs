@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use state::{Book, CachedBook, Settings};
 
 const VIEW: &str = "reader";
+const CLOUD_CHANGE_DELAY_MS: u32 = 60_000;
+const CLOUD_POLL_INTERVAL_MS: u32 = 300_000;
 
 #[derive(Deserialize)]
 struct Request {
@@ -99,7 +101,9 @@ impl Main {
         if cloud::model::changed(kind, id).is_err() {
             cloud::engine::error("本地已保存；同步记录写入失败，将自动重试");
         }
-        self.schedule_cloud(15000);
+        if self.cloud_failures == 0 {
+            self.schedule_cloud(CLOUD_CHANGE_DELAY_MS);
+        }
     }
     fn schedule_cloud(&mut self, delay: u32) {
         if !cloud::config().is_ok_and(|cfg| cfg.enabled) {
@@ -114,6 +118,16 @@ impl Main {
             self.cloud_next = due;
         }
     }
+    fn reschedule_cloud(&mut self, delay: u32) {
+        host::cancel_schedule("reader-cloud");
+        self.cloud_next = 0;
+        self.schedule_cloud(delay);
+    }
+    fn cloud_retry_delay(&self) -> u32 {
+        CLOUD_CHANGE_DELAY_MS
+            .saturating_mul(1 << self.cloud_failures.saturating_sub(1).min(3))
+            .min(CLOUD_POLL_INTERVAL_MS)
+    }
     fn background_cloud(&mut self) {
         self.discard_stale_import();
         self.cloud_next = 0;
@@ -121,7 +135,7 @@ impl Main {
             return;
         }
         if self.pending.is_some() || self.cloud_frontend_until > cloud::now() {
-            self.schedule_cloud(15000);
+            self.schedule_cloud(CLOUD_CHANGE_DELAY_MS);
             return;
         }
         if self.cloud_job.is_none() {
@@ -129,7 +143,7 @@ impl Main {
                 Ok(job) => self.cloud_job = Some(job),
                 Err(error) => {
                     cloud::engine::error(&error.to_string());
-                    self.schedule_cloud(60000);
+                    self.schedule_cloud(CLOUD_CHANGE_DELAY_MS);
                     return;
                 }
             }
@@ -147,7 +161,11 @@ impl Main {
                     VIEW,
                     &json!({"op":"cloud-update","result":result}).to_string(),
                 );
-                self.schedule_cloud(60000);
+                self.reschedule_cloud(if result["status"]["pending"] == true {
+                    CLOUD_CHANGE_DELAY_MS
+                } else {
+                    CLOUD_POLL_INTERVAL_MS
+                });
             }
             Ok(_) => self.schedule_cloud(250),
             Err(error) => {
@@ -158,9 +176,7 @@ impl Main {
                     VIEW,
                     &json!({"op":"cloud-update","error":error.to_string()}).to_string(),
                 );
-                self.schedule_cloud(
-                    (15000u32.saturating_mul(1 << self.cloud_failures.min(4))).min(300000),
-                );
+                self.schedule_cloud(self.cloud_retry_delay());
             }
         }
     }
@@ -174,6 +190,7 @@ impl Main {
                 self.cloud_job = None;
                 let value = cloud::save_config(config, clear_token)?;
                 self.cloud_frontend_until = 0;
+                self.cloud_failures = 0;
                 self.cloud_next = 0;
                 self.schedule_cloud(1000);
                 Ok(value)
@@ -208,7 +225,7 @@ impl Main {
                     self.cloud_job = Some(cloud::engine::Job::new()?);
                 }
                 self.cloud_frontend_until = cloud::now() + 30000;
-                self.schedule_cloud(15000);
+                self.schedule_cloud(CLOUD_CHANGE_DELAY_MS);
                 Ok(json!({"done":false}))
             }
             Operation::CloudStep => {
@@ -226,11 +243,19 @@ impl Main {
                     Ok(value) if value["done"] == true => {
                         self.cloud_job = None;
                         self.cloud_frontend_until = 0;
-                        self.schedule_cloud(60000);
+                        self.cloud_failures = 0;
+                        self.reschedule_cloud(if value["status"]["pending"] == true {
+                            CLOUD_CHANGE_DELAY_MS
+                        } else {
+                            CLOUD_POLL_INTERVAL_MS
+                        });
                     }
                     Err(error) => {
                         cloud::engine::error(&error.to_string());
                         self.cloud_job = None;
+                        self.cloud_frontend_until = 0;
+                        self.cloud_failures = self.cloud_failures.saturating_add(1);
+                        self.reschedule_cloud(self.cloud_retry_delay());
                     }
                     _ => {}
                 }

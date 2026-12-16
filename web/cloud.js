@@ -2,24 +2,34 @@ import { transition } from './motion.js';
 
 const $ = id => document.getElementById(id);
 const defaults = { enabled: false, provider: 'oss', endpoint: '', region: '', bucket: '', prefix: 'novel-fish/v1/', novelsPrefix: 'novels/', accessKey: '', pathStyle: false, hasSecret: false, hasToken: false };
+const CHANGE_DELAY = 60_000;
+const POLL_INTERVAL = 300_000;
 
 /** Background scheduling is independent of local saves and never moves reader focus. */
 export class CloudSync {
   constructor(bridge, apply, idle) {
     this.bridge = bridge; this.apply = apply; this.idle = idle;
-    this.config = { ...defaults }; this.running = false; this.timer = null;
+    this.config = { ...defaults }; this.running = false; this.timer = null; this.next = 0;
     this.last = 0; this.attempt = 0; this.failures = 0; this.generation = 0; this.started = false;
     this.saving = false; this.feedbackTimer = null; this.feedbackGeneration = 0;
     $('cloud-feedback-close').onclick = () => { void this.hideFeedback(); };
     bridge.onCloud(message => {
       if (this.running || !this.config.enabled) return;
-      if (message.syncing) this.status('syncing', '正在后台更新阅读数据');
-      if (message.error) { this.status('error', message.error); void this.refreshDiagnostic(); }
+      if (message.syncing) {
+        clearTimeout(this.timer); this.timer = null; this.next = 0;
+        this.attempt = Date.now();
+        this.status('syncing', '正在后台更新阅读数据');
+      }
+      if (message.error) {
+        this.failures++; this.status('error', message.error); void this.refreshDiagnostic(); this.scheduleNext();
+      }
       if (message.result) {
         this.renderDiagnostic(message.result.status?.diagnostic);
         this.last = message.result.status?.lastSync || this.last;
+        this.attempt = Date.now(); this.failures = 0;
         void Promise.resolve(this.apply(message.result.ready)).catch(() => {});
-        this.status(message.result.warnings?.length ? 'error' : 'synced', message.result.warnings?.join('；') || '阅读数据已同步');
+        this.status(message.result.warnings?.length ? 'error' : message.result.status?.pending ? 'pending' : 'synced', message.result.warnings?.join('；') || '阅读数据已同步');
+        this.scheduleNext();
       }
     });
     $('cloud-form').onsubmit = event => { event.preventDefault(); void this.save(); };
@@ -33,16 +43,20 @@ export class CloudSync {
     $('cloud-test').onclick = () => { void this.save(true); };
     $('cloud-sync').onclick = () => { void this.sync(); };
     $('cloud-forget').onclick = () => { void this.forget(); };
-    window.addEventListener('online', () => { this.failures = 0; this.schedule(500); });
+    window.addEventListener('online', () => {
+      this.failures = 0;
+      this.schedule(Math.max(500, CHANGE_DELAY - (Date.now() - Math.max(this.attempt, this.last))), true);
+    });
     window.addEventListener('offline', () => this.status('offline', '离线 · 阅读变更已保存在本机'));
-    window.addEventListener('focus', () => { if (Date.now() - this.attempt > 15000) this.schedule(800); });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now()-this.attempt>15000) this.schedule(800); });
-    window.addEventListener('pagehide', () => { clearTimeout(this.timer); });
+    window.addEventListener('focus', () => { if (Date.now() - Math.max(this.attempt, this.last) >= POLL_INTERVAL) this.schedule(800, true); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - Math.max(this.attempt, this.last) >= POLL_INTERVAL) this.schedule(800, true); });
+    window.addEventListener('pagehide', () => { clearTimeout(this.timer); this.timer = null; this.next = 0; });
   }
   start(value) {
     this.started = true;
     this.receive(value || { config: defaults });
-    this.fill(); this.schedule(600);
+    this.fill();
+    this.schedule(this.last ? Math.max(600, (value?.pending ? CHANGE_DELAY : POLL_INTERVAL) - (Date.now() - this.last)) : 600);
   }
   feedback(kind, message, duration = 5000) {
     ++this.feedbackGeneration;
@@ -182,19 +196,24 @@ export class CloudSync {
   changed() {
     if (!this.started || !this.config.enabled) return;
     if (!this.running) this.status(navigator.onLine === false ? 'offline' : 'pending', '本地已保存，将自动同步');
-    // Leading throttle: continuous scrolling cannot postpone synchronization indefinitely.
-    if (!this.timer) this.schedule(Math.max(1000, 15000 - (Date.now()-this.attempt)));
+    // Keep the first change's deadline; later saves must not postpone it or bypass error backoff.
+    if (!this.running && !this.failures) this.schedule(CHANGE_DELAY, true);
   }
-  schedule(delay) {
-    clearTimeout(this.timer); this.timer = null;
+  scheduleNext() {
+    this.schedule(this.failures ? Math.min(POLL_INTERVAL, CHANGE_DELAY * 2 ** Math.min(this.failures-1,3)) : this.kind === 'pending' ? CHANGE_DELAY : POLL_INTERVAL);
+  }
+  schedule(delay, earlierOnly = false) {
+    if (earlierOnly && this.timer && this.next <= Date.now() + delay) return;
+    clearTimeout(this.timer); this.timer = null; this.next = 0;
     if (!this.started || !this.config.enabled || this.bridge.preview) return;
-    this.timer = setTimeout(() => { this.timer = null; void this.sync(); }, delay);
+    this.next = Date.now() + delay;
+    this.timer = setTimeout(() => { this.timer = null; this.next = 0; void this.sync(); }, delay);
   }
   async sync() {
     if (this.running || !this.config.enabled || this.bridge.preview) return;
-    if (navigator.onLine === false) { this.status('offline', '本地数据已保存，联网后自动继续'); this.schedule(60000); return; }
+    if (navigator.onLine === false) { this.status('offline', '本地数据已保存，联网后自动继续'); this.schedule(CHANGE_DELAY); return; }
     if (!this.idle()) { this.schedule(1200); return; }
-    clearTimeout(this.timer); this.timer = null;
+    clearTimeout(this.timer); this.timer = null; this.next = 0;
     const generation = this.generation;
     this.running = true; this.attempt = Date.now(); this.status('syncing', '自动检查云端小说、排版和阅读位置');
     try {
@@ -222,7 +241,7 @@ export class CloudSync {
       this.running = false;
       if (generation === this.generation) {
         $('cloud-sync').disabled = !this.config.enabled;
-        this.schedule(this.failures ? Math.min(300000, 15000 * 2 ** Math.min(this.failures-1,5)) : this.kind === 'pending' ? 15000 : 60000);
+        this.scheduleNext();
       }
     }
   }

@@ -79,6 +79,61 @@ async function chooseBook(name, surface = page) {
 }
 
 try {
+  await test('automatic cloud sync batches reading changes and avoids repeated focus and background triggers', async () => {
+    const schedulerContext = await browser.newContext();
+    const schedulerPage = await schedulerContext.newPage();
+    try {
+      await schedulerPage.route('**/reader.js', route => route.fulfill({ contentType: 'text/javascript', body: '' }));
+      const time = new Date('2026-12-16T00:00:00Z');
+      await schedulerPage.clock.install({ time });
+      await schedulerPage.clock.pauseAt(time);
+      await schedulerPage.goto(base);
+      await schedulerPage.evaluate(async () => {
+        const { CloudSync } = await import('/cloud.js');
+        window.syncStarts = 0;
+        const bridge = {
+          preview: false,
+          onCloud: callback => { window.cloudUpdate = callback; },
+          request: async op => {
+            if (op === 'cloud-start') { window.syncStarts++; return { done: false }; }
+            if (op === 'cloud-step') return { done: true, status: { lastSync: Date.now(), pending: false, diagnostic: null }, ready: null, warnings: [] };
+            throw new Error('Unexpected cloud operation ' + op);
+          },
+        };
+        window.cloudScheduler = new CloudSync(bridge, () => {}, () => true);
+        window.cloudScheduler.start({ config: { enabled: true }, lastSync: Date.now() });
+      });
+      await schedulerPage.clock.runFor(1000);
+      assert.equal(await schedulerPage.evaluate(() => window.syncStarts), 0, 'reopening recently synced data must not immediately sync again');
+      await schedulerPage.evaluate(() => window.cloudScheduler.changed());
+      await schedulerPage.clock.runFor(59000);
+      assert.equal(await schedulerPage.evaluate(() => window.syncStarts), 0);
+      await schedulerPage.evaluate(() => window.cloudScheduler.changed());
+      await schedulerPage.clock.runFor(1100);
+      assert.equal(await schedulerPage.evaluate(() => window.syncStarts), 1, 'continuous reading must not postpone the first change indefinitely');
+      await schedulerPage.clock.runFor(20000);
+      await schedulerPage.evaluate(() => {
+        window.dispatchEvent(new Event('focus'));
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await schedulerPage.clock.runFor(1000);
+      assert.equal(await schedulerPage.evaluate(() => window.syncStarts), 1, 'briefly returning to the reader must not restart synchronization');
+      await schedulerPage.evaluate(() => window.dispatchEvent(new Event('online')));
+      await schedulerPage.clock.runFor(1000);
+      assert.equal(await schedulerPage.evaluate(() => window.syncStarts), 1, 'network events must respect the recent sync cooldown');
+      await schedulerPage.evaluate(() => {
+        window.cloudUpdate({ syncing: true });
+        window.cloudUpdate({ result: { status: { lastSync: Date.now(), pending: false, diagnostic: null }, ready: null, warnings: [] } });
+      });
+      await schedulerPage.clock.runFor(299000);
+      assert.equal(await schedulerPage.evaluate(() => window.syncStarts), 1, 'host updates must replace earlier webview timers');
+      await schedulerPage.clock.runFor(1100);
+      assert.equal(await schedulerPage.evaluate(() => window.syncStarts), 2);
+      await schedulerPage.evaluate(() => { void window.cloudScheduler.sync(); });
+      await schedulerPage.clock.runFor(100);
+      assert.equal(await schedulerPage.evaluate(() => window.syncStarts), 3, 'manual sync remains immediately available');
+    } finally { await schedulerContext.close(); }
+  });
   await test('opens the sidebar at a realistic width without overflowing', async () => {
     await page.goto(base); await settled();
     assert.ok(await page.locator('#empty-state').isVisible());
@@ -636,11 +691,11 @@ try {
   await test('reopening restores cloud configuration without exposing secrets and pausing stops sync', async () => {
     const previousStarts = cloudStarts;
     await nativePage.reload(); const frame = nativePage.frame('reader'); await settled(frame);
-    for (let attempt=0; attempt<30 && cloudStarts<=previousStarts; attempt++) await frame.waitForTimeout(100);
     await frame.waitForFunction(() => document.getElementById('cloud-indicator').dataset.status === 'synced');
     await panel('cloud', frame);
     assert.equal(await frame.locator('#cloud-secret').inputValue(), '');
-    assert.ok(cloudStarts > previousStarts);
+    await frame.waitForTimeout(800);
+    assert.equal(cloudStarts, previousStarts, 'reopening recent cloud data must preserve the sync cooldown');
     await frame.locator('#cloud-enabled').uncheck();
     await frame.waitForFunction(() => document.getElementById('cloud-status').textContent === '云同步未启用');
     const stopped = cloudStarts; await frame.waitForTimeout(800); assert.equal(cloudStarts, stopped);

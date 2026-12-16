@@ -983,9 +983,72 @@ fn host_timers_synchronize_with_no_webview_requests() {
     import(&mut plugin, "后台.txt", "第一章\n后台阅读测试");
     for _ in 0..30 {
         plugin.handle_events(&[Event::Timer("reader-cloud".into())], &mock.invocation());
+        if engine::status().unwrap()["lastSync"].as_u64().unwrap() > 0 {
+            break;
+        }
     }
     assert!(objects.borrow().keys().any(|k| k.ends_with("/state.bin")));
     assert!(engine::status().unwrap()["lastSync"].as_u64().unwrap() > 0);
+    assert!(
+        mock.tasks().is_empty(),
+        "background requests must not create status-bar tasks"
+    );
+    assert_eq!(mock.timers().get("reader-cloud"), Some(&300_000));
+}
+
+#[test]
+fn frontend_sync_replaces_earlier_host_timer_and_coalesces_reading_changes() {
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    network(&mock, Objects::default(), Rc::new(Cell::new(false)));
+    let mut plugin = Main::default();
+    plugin
+        .request(Operation::CloudConfig {
+            config: cfg(),
+            clear_token: false,
+        })
+        .unwrap();
+    let book = import(&mut plugin, "节流.txt", "第一章\n连续阅读时合并同步");
+    sync(&mut plugin).unwrap();
+    assert_eq!(mock.timers().get("reader-cloud"), Some(&300_000));
+    plugin
+        .request(Operation::Progress {
+            book: book.clone(),
+            offset: 3,
+        })
+        .unwrap();
+    let due = plugin.cloud_next;
+    assert_eq!(mock.timers().get("reader-cloud"), Some(&60_000));
+    plugin
+        .request(Operation::Progress { book, offset: 6 })
+        .unwrap();
+    assert_eq!(
+        plugin.cloud_next, due,
+        "continuous reading must not postpone the pending sync"
+    );
+    sync(&mut plugin).unwrap();
+    assert_eq!(mock.timers().get("reader-cloud"), Some(&300_000));
+}
+
+#[test]
+fn failed_background_sync_waits_before_retrying_even_when_reading_continues() {
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    network(&mock, Objects::default(), Rc::new(Cell::new(true)));
+    save_config(cfg(), false).unwrap();
+    let mut plugin = Main::default();
+    for expected in [60_000, 120_000, 240_000, 300_000] {
+        plugin.background_cloud();
+        assert_eq!(mock.timers().get("reader-cloud"), Some(&expected));
+        let due = plugin.cloud_next;
+        plugin
+            .request(Operation::Settings {
+                settings: Settings::default(),
+            })
+            .unwrap();
+        assert_eq!(
+            plugin.cloud_next, due,
+            "local saves must respect the retry backoff"
+        );
+    }
 }
 
 #[test]
