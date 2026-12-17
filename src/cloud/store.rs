@@ -301,11 +301,51 @@ impl Store {
         Ok(())
     }
     pub fn delete_source(&self, key: &str, etag: Option<String>) -> Result<(), Error> {
-        let headers = etag
-            .map(|value| BTreeMap::from([("if-match".into(), value)]))
-            .unwrap_or_default();
+        // A final GET cannot close the race with DELETE. Retain the original TXT
+        // unless the endpoint guarantees an atomic If-Match delete for this ETag.
+        // S3-compatible signing alone is not evidence of conditional-delete support.
+        // https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html
+        let Some(etag) = etag.filter(|value| {
+            value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .is_some_and(|value| {
+                    value
+                        .bytes()
+                        .all(|byte| byte == b'!' || (b'#'..=b'~').contains(&byte) || byte >= 0x80)
+                })
+        }) else {
+            return Ok(());
+        };
+        if !self.supports_conditional_source_delete() {
+            return Ok(());
+        }
+        let headers = BTreeMap::from([("if-match".into(), etag)]);
         self.send_headers("DELETE", key, &[], None, headers)?;
         Ok(())
+    }
+    fn supports_conditional_source_delete(&self) -> bool {
+        if self.0.provider != "s3" {
+            return false;
+        }
+        let Ok(endpoint) = url::Url::parse(&self.0.endpoint) else {
+            return false;
+        };
+        if endpoint.scheme() != "https" || endpoint.port_or_known_default() != Some(443) {
+            return false;
+        }
+        let host = endpoint.host_str().unwrap_or_default();
+        // Restrict automatic source deletion to these AWS service endpoints.
+        // OSS, COS, custom domains and other S3-compatible services keep the source.
+        [
+            "s3.amazonaws.com".to_string(),
+            format!("s3.{}.amazonaws.com", self.0.region),
+            format!("s3.{}.amazonaws.com.cn", self.0.region),
+        ]
+        .iter()
+        .any(|service| {
+            host == service || !self.0.path_style && host == format!("{}.{service}", self.0.bucket)
+        })
     }
     pub fn copy(&self, source: &str, target: &str, etag: Option<String>) -> Result<(), Error> {
         let header = match self.0.provider.as_str() {
@@ -506,7 +546,7 @@ mod tests {
         assert_eq!(unpack(&bytes).unwrap(), b"{{secret:novel-content}}");
     }
     #[test]
-    fn recycle_copy_and_conditional_delete_use_provider_headers_without_a_txt_request_body() {
+    fn recycle_copy_uses_provider_headers_without_a_txt_request_body() {
         use openidea_plugin::{HttpResponse, mock::MockHost};
         let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
         mock.on_fetch(|_| {
@@ -524,12 +564,8 @@ mod tests {
                     Some("\"original-etag\"".into()),
                 )
                 .unwrap();
-            store
-                .delete_source("novels/原文 +.txt", Some("\"original-etag\"".into()))
-                .unwrap();
             let requests = mock.requests();
-            let copy = &requests[requests.len() - 2];
-            let delete = &requests[requests.len() - 1];
+            let copy = requests.last().unwrap();
             let prefix = if provider == "s3" { "amz" } else { provider };
             let header = format!("x-{prefix}-copy-source");
             let source = &copy
@@ -554,27 +590,123 @@ mod tests {
                     .any(|(name, value)| name == &format!("{header}-if-match")
                         && value == "\"original-etag\"")
             );
+        }
+    }
+    #[test]
+    fn source_delete_without_a_strong_etag_sends_no_request() {
+        use openidea_plugin::{HttpResponse, mock::MockHost};
+        let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
+        mock.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 204,
+                ..Default::default()
+            })
+        });
+        let mut cfg = config("s3");
+        cfg.endpoint = "https://s3.us-east-1.amazonaws.com".into();
+        let store = Store(cfg);
+        for etag in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("*"),
+            Some("W/\"weak\""),
+            Some("\"one\", \"two\""),
+        ] {
+            store
+                .delete_source("novels/source.txt", etag.map(str::to_string))
+                .unwrap();
+            assert!(
+                mock.requests().is_empty(),
+                "must retain source with ETag {etag:?}"
+            );
+        }
+    }
+    #[test]
+    fn source_delete_on_endpoints_without_a_known_precondition_sends_no_request() {
+        use openidea_plugin::{HttpResponse, mock::MockHost};
+        let mock = MockHost::install().with_capabilities(&["storage", "net:*"]);
+        mock.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 204,
+                ..Default::default()
+            })
+        });
+        for (provider, endpoint) in [
+            ("oss", "https://oss-cn-hangzhou.aliyuncs.com"),
+            ("cos", "https://cos.ap-guangzhou.myqcloud.com"),
+            ("s3", "https://objects.example.com"),
+            ("s3", "https://s3.us-east-1.amazonaws.com.example.com"),
+            ("s3", "https://custom.amazonaws.com"),
+            ("s3", "https://s3.us-east-1.amazonaws.com:9443"),
+        ] {
+            let mut cfg = config(provider);
+            cfg.endpoint = endpoint.into();
+            Store(cfg)
+                .delete_source("novels/source.txt", Some("\"original-etag\"".into()))
+                .unwrap();
+            assert!(
+                mock.requests().is_empty(),
+                "must retain source on {provider} {endpoint}"
+            );
+        }
+    }
+    #[test]
+    fn aws_source_delete_signs_and_sends_the_exact_etag_precondition() {
+        use openidea_plugin::{HttpResponse, mock::MockHost};
+        let mock = MockHost::install().with_capabilities(&[
+            "storage",
+            "net:*.amazonaws.com",
+            "net:*.amazonaws.com.cn",
+        ]);
+        mock.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 204,
+                ..Default::default()
+            })
+        });
+        for (endpoint, region, path_style) in [
+            ("https://s3.amazonaws.com", "us-east-1", false),
+            ("https://s3.us-east-1.amazonaws.com", "us-east-1", true),
+            (
+                "https://reader.s3.eu-west-1.amazonaws.com",
+                "eu-west-1",
+                false,
+            ),
+            (
+                "https://s3.cn-north-1.amazonaws.com.cn",
+                "cn-north-1",
+                false,
+            ),
+        ] {
+            let mut cfg = config("s3");
+            cfg.endpoint = endpoint.into();
+            cfg.region = region.into();
+            cfg.path_style = path_style;
+            let before = mock.requests().len();
+            Store(cfg)
+                .delete_source("novels/source.txt", Some("\"original-etag\"".into()))
+                .unwrap();
+            let requests = mock.requests();
+            assert_eq!(
+                requests.len(),
+                before + 1,
+                "expected source DELETE to {endpoint}"
+            );
+            let delete = requests.last().unwrap();
+            assert_eq!(delete.method, "DELETE");
             assert!(
                 delete
                     .headers
                     .iter()
                     .any(|(name, value)| name == "if-match" && value == "\"original-etag\"")
             );
-            let auth = &delete
-                .headers
-                .iter()
-                .find(|(name, _)| name == "authorization")
-                .unwrap()
-                .1;
-            if provider == "oss" {
-                assert!(auth.contains("AdditionalHeaders=if-match,"));
-            }
-            if provider == "s3" {
-                assert!(auth.contains(";if-match;"));
-            }
-            if provider == "cos" {
-                assert!(auth.contains(";if-match&"));
-            }
+            assert!(
+                delete
+                    .headers
+                    .iter()
+                    .any(|(name, value)| name == "authorization" && value.contains(";if-match;"))
+            );
         }
     }
     #[test]

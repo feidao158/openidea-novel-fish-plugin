@@ -9,7 +9,7 @@
 - 字体选择（跟随 IDE、宋体、等宽、自定义已安装字体）、字号 10–36 px、字间距 0–4 px、行高 1.3–2.5 倍、字重设置。
 - 使用 IDE 的颜色、字体、控件尺寸和圆角；正文另可选择纸张、深色背景，设置面板继续跟随编辑器主题。
 - 小说列表保存多本正文，可直接切换；每本独立保存阅读位置。
-- 小说列表支持删除与确认；离线清除插件缓存和进度，云端把源 TXT 移入回收站后清理对应正文，删除状态同步到其他设备。
+- 小说列表支持删除与确认；离线清除插件缓存和进度，云端把源 TXT 备份到回收站后清理对应正文，无法安全删除时保留源 TXT，删除状态同步到其他设备。
 - 自动识别“第…章 / 回 / 节 / 卷”、英文 Chapter 和序章、尾声等标题，支持目录搜索跳转、当前章节标记和定位。
 - Vim 导航、按完整行滚动、保留一行重叠的翻页、可拖动阅读滚动条和进度条。
 - 自动保存每本书的阅读位置和字体设置；重启自动恢复最近一本小说及其断点。
@@ -70,7 +70,9 @@ Endpoint 支持区域域名或已经包含 Bucket 的域名，不能带路径、
 
 1. 同步带版本的删除记录，阻止其他设备的旧书架、阅读进度和自动扫描重新加入该书。
 2. 将 novels/ 中与该书匹配的**原始 TXT 对象直接复制**到 Bucket 的 recycle/。保留原文件名、编码、BOM、换行与对象元数据，并读取副本校验完整性。
-3. 确认回收副本成功后移除 novels/ 的对应源对象，再清理 novel-fish/v1/books/书籍标识/ 下的正文 .bin 和本机待回收缓存。若同一路径已经变成新版本，不会把它当作旧版本源文件移除。
+3. 确认回收副本成功后，仅在已确认支持条件删除的 AWS S3 官方端点、且最后一次读取返回有效的强 ETag 时，使用该 ETag 作为 If-Match 条件移除 novels/ 的对应源对象，再清理 novel-fish/v1/books/书籍标识/ 下的正文 .bin 和本机待回收缓存。若同一路径已经变成新版本，条件删除会失败并保留新版本。
+
+OSS、COS、其他 S3 兼容服务、自定义域名以及缺少有效 ETag 的响应均**保留 novels/ 中的源 TXT**，不会发送源对象 DELETE；回收副本校验成功后仍会清理插件正文缓存并同步删除状态，自动扫描不会把该书重新加入书架。目前允许自动删除源 TXT 的端点为 s3.amazonaws.com、s3.区域.amazonaws.com、s3.区域.amazonaws.com.cn 及其对应的 Bucket 子域名，使用默认 HTTPS 端口；其他端点均保留源文件。[AWS 条件删除文档](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html)保证由服务端原子检查 ETag；仅在删除前再次读取并不能消除并发更新窗口。
 
 回收站按连接、书籍和删除版本分目录，示例：**recycle/连接标识/书籍标识/删除版本/sources/来源标识/原文件名.txt**。recycle/ 不参与小说扫描，也不能用作阅读数据或 TXT 扫描目录。源文件路径会保存在同步来源记录中；同名或多来源文件的回收副本互不覆盖。
 
@@ -86,10 +88,10 @@ Endpoint 支持区域域名或已经包含 Bucket 的域名，不能带路径、
 
 目前已通过独立密码计算向量、模拟对象存储和浏览器测试，并在一次真实阿里云 OSS 只读列举中取得 HTTP 200。**真实云端写入、复制、删除、完整同步及 COS/S3 联调仍未验证**。模拟测试不代表所有 S3 兼容服务已验证。
 
-本地安装包位于 `dist/feidao158.novel-fish-0.1.1.oiplugin`，也可通过 Settings → Plugins 中的本地安装入口选择它。重新生成供本地测试的未签名安装包：
+本地安装包位于 `dist/feidao158.novel-fish-0.1.2.oiplugin`，也可通过 Settings → Plugins 中的本地安装入口选择它。重新生成供本地测试的未签名安装包：
 
 ```sh
-openidea-plugin pack --out dist/feidao158.novel-fish-0.1.1.oiplugin
+openidea-plugin pack --out dist/feidao158.novel-fish-0.1.2.oiplugin
 ```
 
 ## 快捷键
@@ -150,8 +152,8 @@ npm run test:browser
 
 ```sh
 openidea-plugin build
-openidea-plugin pack . --key /path/outside/repository/feidao158.key --publisher feidao158 --out dist/feidao158.novel-fish-0.1.1.oiplugin
-openidea-plugin check dist/feidao158.novel-fish-0.1.1.oiplugin
+openidea-plugin pack . --key /path/outside/repository/feidao158.key --publisher feidao158 --out dist/feidao158.novel-fish-0.1.2.oiplugin
+openidea-plugin check dist/feidao158.novel-fish-0.1.2.oiplugin
 ```
 
 向 [OpenIDEA 社区注册表](https://github.com/l0ng-ai/openidea-plugins) 提交 publishers/feidao158.toml 和 plugins/feidao158.novel-fish.toml，由维护者审核并合并。合并后官方索引通常在一小时内更新，可在 Settings → Plugins 中重新扫描。流程参考 [官方发布文档](https://openidea.sh/en/plugins/publishing/marketplace)。

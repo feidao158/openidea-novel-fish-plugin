@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "openidea-plugin-openidea-novel-fish-plugin"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "encoding_rs",
  "getrandom",

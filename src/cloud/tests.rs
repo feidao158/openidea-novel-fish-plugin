@@ -14,7 +14,7 @@ type Objects = Rc<RefCell<BTreeMap<String, Vec<u8>>>>;
 
 #[test]
 fn provider_failures_expose_actionable_details_and_redacted_original_response() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let mut config = cfg();
     config.provider = "oss".into();
     config.session_token = "private-session-token".into();
@@ -57,7 +57,7 @@ fn denied_host_network_permission_is_distinct_from_cloud_authentication() {
         .unwrap()
         .to_string();
     assert!(
-        error.contains("net:reader.objects.example.com"),
+        error.contains("net:reader.s3.us-east-1.amazonaws.com"),
         "missing IDE grant must be identified: {error}"
     );
     assert!(error.contains("OpenIDEA"));
@@ -71,7 +71,7 @@ fn denied_host_network_permission_is_distinct_from_cloud_authentication() {
 
 #[test]
 fn transport_errors_preserve_the_underlying_cause_and_provider_request_id_can_come_from_headers() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     mock.on_fetch(|_| {
         Err(Error::Failed(
             "DNS resolution failed for reader.objects.example.com".into(),
@@ -113,7 +113,7 @@ fn cfg() -> Config {
     Config {
         enabled: true,
         provider: "s3".into(),
-        endpoint: "https://objects.example.com".into(),
+        endpoint: "https://s3.us-east-1.amazonaws.com".into(),
         region: "us-east-1".into(),
         bucket: "reader".into(),
         prefix: "novel-fish/v1/".into(),
@@ -153,11 +153,11 @@ fn network_fault(mock: &MockHost, objects: Objects, fail: Rc<Cell<bool>>, fault:
         if r.method=="PUT" {
             let copied = r.headers.iter().find(|(name, _)| name.ends_with("-copy-source"));
             let bytes = if let Some((_, source)) = copied {
-                let source = percent_decode(source).strip_prefix("/reader/").unwrap().to_string();
-                if let Some((_, expected)) = r.headers.iter().find(|(name, _)| name.ends_with("-copy-source-if-match")) {
-                    if objects.borrow().get(&source).is_none_or(|bytes| expected != &format!("\"{}\"", store::sha256(bytes))) {
+                let source = percent_decode(source);
+                let source = source.strip_prefix("/reader/").unwrap_or_else(|| source.split_once('/').unwrap().1).to_string();
+                if let Some((_, expected)) = r.headers.iter().find(|(name, _)| name.ends_with("-copy-source-if-match"))
+                    && objects.borrow().get(&source).is_none_or(|bytes| expected != &format!("\"{}\"", store::sha256(bytes))) {
                         return Ok(HttpResponse { status: 412, ..Default::default() });
-                    }
                 }
                 objects.borrow().get(&source).cloned().unwrap()
             } else { r.body.clone().unwrap() };
@@ -165,14 +165,13 @@ fn network_fault(mock: &MockHost, objects: Objects, fail: Rc<Cell<bool>>, fault:
             objects.borrow_mut().insert(key,bytes);return Ok(HttpResponse{status:200,..Default::default()});
         }
         if r.method=="DELETE" {
-            if let Some((_, expected)) = r.headers.iter().find(|(name, _)| name == "if-match") {
-                if objects.borrow().get(&key).is_some_and(|bytes| expected != &format!("\"{}\"", store::sha256(bytes))) {
+            if fault.get() != 5 && let Some((_, expected)) = r.headers.iter().find(|(name, _)| name == "if-match")
+                && objects.borrow().get(&key).is_some_and(|bytes| expected != &format!("\"{}\"", store::sha256(bytes))) {
                     return Ok(HttpResponse { status: 412, ..Default::default() });
-                }
             }
             objects.borrow_mut().remove(&key);return Ok(HttpResponse{status:204,..Default::default()});
         }
-        match objects.borrow().get(&key){Some(value)=>Ok(HttpResponse{status:200,body:value.clone(),headers:vec![("etag".into(),format!("\"{}\"",store::sha256(value)))]}),None=>Ok(HttpResponse{status:404,..Default::default()})}
+        match objects.borrow().get(&key){Some(value)=>Ok(HttpResponse{status:200,body:value.clone(),headers:if fault.get() == 4 { vec![] } else { vec![("etag".into(),format!("\"{}\"",store::sha256(value)))] }}),None=>Ok(HttpResponse{status:404,..Default::default()})}
     });
 }
 fn percent_decode(value: &str) -> String {
@@ -253,7 +252,7 @@ fn restore_snapshot(data: BTreeMap<String, String>) {
 
 #[test]
 fn deleting_a_cloud_source_recycles_original_bytes_and_stale_devices_cannot_resurrect_it() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -341,7 +340,7 @@ fn deleting_a_cloud_source_recycles_original_bytes_and_stale_devices_cannot_resu
 
 #[test]
 fn offline_deletion_retries_original_txt_backup_after_restart_before_removing_any_cloud_content() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     let fail = Rc::new(Cell::new(false));
     network(&mock, objects.clone(), fail.clone());
@@ -379,7 +378,7 @@ fn offline_deletion_retries_original_txt_backup_after_restart_before_removing_an
 
 #[test]
 fn local_import_with_cloud_connection_gets_a_readable_txt_backup_even_before_its_first_sync() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -410,7 +409,7 @@ fn local_import_with_cloud_connection_gets_a_readable_txt_backup_even_before_its
 
 #[test]
 fn deleting_an_old_version_keeps_the_changed_source_and_reimport_can_restore_a_deleted_book() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -451,7 +450,7 @@ fn deleting_an_old_version_keeps_the_changed_source_and_reimport_can_restore_a_d
 
 #[test]
 fn deletion_during_an_upload_does_not_publish_or_recreate_deleted_content() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -487,7 +486,7 @@ fn deletion_during_an_upload_does_not_publish_or_recreate_deleted_content() {
 #[test]
 fn copy_denial_corrupt_backup_and_delete_denial_preserve_source_and_retry_safely() {
     for failure in [1, 2, 3] {
-        let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+        let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
         let objects = Objects::default();
         let fault = Rc::new(Cell::new(0));
         network_fault(
@@ -532,7 +531,7 @@ fn copy_denial_corrupt_backup_and_delete_denial_preserve_source_and_retry_safely
 
 #[test]
 fn source_template_text_is_copied_without_a_raw_body_and_reappearing_sources_stay_deleted() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -562,7 +561,7 @@ fn source_template_text_is_copied_without_a_raw_body_and_reappearing_sources_sta
 
 #[test]
 fn local_template_text_is_recycled_as_a_normal_utf16_txt_without_host_secret_substitution() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -580,15 +579,110 @@ fn local_template_text_is_recycled_as_a_normal_utf16_txt_without_host_secret_sub
         .unwrap();
     assert!(bytes.starts_with(&[0xff, 0xfe]));
     let units: Vec<_> = bytes[2..]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
         .collect();
     assert_eq!(String::from_utf16(&units).unwrap(), text);
 }
 
 #[test]
+fn recycling_without_an_etag_retains_the_source_and_sends_no_source_delete() {
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
+    let objects = Objects::default();
+    let fault = Rc::new(Cell::new(0));
+    network_fault(
+        &mock,
+        objects.clone(),
+        Rc::new(Cell::new(false)),
+        fault.clone(),
+    );
+    save_config(cfg(), false).unwrap();
+    let key = "novels/no-etag.txt";
+    let original = b"Chapter 1\r\nOriginal source\r\n";
+    objects.borrow_mut().insert(key.into(), original.to_vec());
+    let mut plugin = Main::default();
+    sync(&mut plugin).unwrap();
+    let book = state::library().unwrap().books[0].book.clone();
+    plugin
+        .request(Operation::DeleteBook {
+            book_id: book.id.clone(),
+        })
+        .unwrap();
+    fault.set(4);
+    for _ in 0..2 {
+        sync(&mut plugin).unwrap();
+        assert!(
+            mock.requests()
+                .iter()
+                .all(|request| request.method != "DELETE" || !request.url.contains("/novels/")),
+            "missing ETag must never fall back to unconditional source deletion"
+        );
+        assert_eq!(objects.borrow()[key], original);
+        assert!(
+            objects
+                .borrow()
+                .iter()
+                .any(|(key, bytes)| key.starts_with("recycle/") && bytes == original)
+        );
+        assert!(state::library().unwrap().books.is_empty());
+    }
+    assert!(state::pending_recycle(&book.id).unwrap().is_none());
+    assert!(!objects.borrow().keys().any(|key| key.contains("/books/")));
+}
+
+#[test]
+fn recycling_on_endpoints_that_ignore_delete_preconditions_retains_the_source() {
+    for (provider, endpoint) in [
+        ("oss", "https://oss.example.com"),
+        ("cos", "https://cos.example.com"),
+        ("s3", "https://objects.example.com"),
+    ] {
+        let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+        let objects = Objects::default();
+        network_fault(
+            &mock,
+            objects.clone(),
+            Rc::new(Cell::new(false)),
+            Rc::new(Cell::new(5)),
+        );
+        let mut config = cfg();
+        config.provider = provider.into();
+        config.endpoint = endpoint.into();
+        save_config(config, false).unwrap();
+        let key = "novels/keep-source.txt";
+        let original = b"Chapter 1\nKeep the source";
+        objects.borrow_mut().insert(key.into(), original.to_vec());
+        let mut plugin = Main::default();
+        sync(&mut plugin).unwrap();
+        let book = state::library().unwrap().books[0].book.clone();
+        plugin
+            .request(Operation::DeleteBook { book_id: book.id })
+            .unwrap();
+        for _ in 0..2 {
+            sync(&mut plugin).unwrap();
+            assert!(
+                mock.requests()
+                    .iter()
+                    .all(|request| request.method != "DELETE" || !request.url.contains("/novels/")),
+                "must not send source DELETE to {provider} {endpoint}"
+            );
+            assert_eq!(objects.borrow()[key], original);
+            assert!(
+                objects
+                    .borrow()
+                    .iter()
+                    .any(|(key, bytes)| key.starts_with("recycle/") && bytes == original)
+            );
+            assert!(state::library().unwrap().books.is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_source_updated_between_verification_and_delete_is_preserved_by_its_etag() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -644,7 +738,7 @@ fn a_source_updated_between_verification_and_delete_is_preserved_by_its_etag() {
 
 #[test]
 fn interrupted_reimport_does_not_overwrite_the_pending_recycle_copy() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -693,7 +787,7 @@ fn interrupted_reimport_does_not_overwrite_the_pending_recycle_copy() {
 
 #[test]
 fn reimport_during_partial_cloud_cleanup_reuploads_all_chunks_before_publishing_restoration() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -744,7 +838,7 @@ fn reimport_during_partial_cloud_cleanup_reuploads_all_chunks_before_publishing_
 
 #[test]
 fn forgetting_a_connection_keeps_the_pending_recycle_text_until_the_original_connection_returns() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -776,7 +870,7 @@ fn forgetting_a_connection_keeps_the_pending_recycle_text_until_the_original_con
 
 #[test]
 fn uploads_all_reading_data_and_recovers_on_a_fresh_device_without_credentials_in_cloud() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     let fail = Rc::new(Cell::new(false));
     network(&mock, objects.clone(), fail);
@@ -821,7 +915,7 @@ fn uploads_all_reading_data_and_recovers_on_a_fresh_device_without_credentials_i
 
 #[test]
 fn finds_external_txt_automatically_and_does_not_reimport_unchanged_objects() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -853,7 +947,7 @@ fn finds_external_txt_automatically_and_does_not_reimport_unchanged_objects() {
 
 #[test]
 fn failed_network_keeps_local_progress_and_retries_without_reimporting() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     let fail = Rc::new(Cell::new(true));
     network(&mock, objects.clone(), fail.clone());
@@ -885,7 +979,7 @@ fn failed_network_keeps_local_progress_and_retries_without_reimporting() {
 
 #[test]
 fn cloud_corruption_does_not_replace_a_committed_local_book() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -902,7 +996,7 @@ fn cloud_corruption_does_not_replace_a_committed_local_book() {
 
 #[test]
 fn credentials_persist_without_being_returned_to_the_webview() {
-    let _mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let _mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let public = save_config(cfg(), false).unwrap();
     assert_eq!(public["hasSecret"], true);
     assert!(public.get("secretKey").is_none());
@@ -917,7 +1011,7 @@ fn credentials_persist_without_being_returned_to_the_webview() {
 
 #[test]
 fn edits_during_sync_are_preserved_and_later_backwards_progress_reaches_other_devices() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -975,7 +1069,7 @@ fn edits_during_sync_are_preserved_and_later_backwards_progress_reaches_other_de
 #[test]
 fn host_timers_synchronize_with_no_webview_requests() {
     use openidea_plugin::{Event, Plugin};
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();
@@ -998,7 +1092,7 @@ fn host_timers_synchronize_with_no_webview_requests() {
 
 #[test]
 fn frontend_sync_replaces_earlier_host_timer_and_coalesces_reading_changes() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     network(&mock, Objects::default(), Rc::new(Cell::new(false)));
     let mut plugin = Main::default();
     plugin
@@ -1031,7 +1125,7 @@ fn frontend_sync_replaces_earlier_host_timer_and_coalesces_reading_changes() {
 
 #[test]
 fn failed_background_sync_waits_before_retrying_even_when_reading_continues() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     network(&mock, Objects::default(), Rc::new(Cell::new(true)));
     save_config(cfg(), false).unwrap();
     let mut plugin = Main::default();
@@ -1053,7 +1147,7 @@ fn failed_background_sync_waits_before_retrying_even_when_reading_continues() {
 
 #[test]
 fn large_unicode_books_use_identical_cloud_chunks_across_local_import_routes() {
-    let mock = MockHost::install().with_capabilities(&["storage", "net:*.example.com"]);
+    let mock = MockHost::install().with_capabilities(&["storage", "net:*.amazonaws.com"]);
     let objects = Objects::default();
     network(&mock, objects.clone(), Rc::new(Cell::new(false)));
     save_config(cfg(), false).unwrap();

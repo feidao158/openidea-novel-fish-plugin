@@ -460,7 +460,7 @@ function requestDelete(entry) {
   state.deleting = entry;
   $('delete-title').textContent = '删除《' + entry.book.name + '》？';
   $('delete-description').textContent = cloud.config.hasSecret
-    ? '删除本机缓存和进度，并同步到其他设备。云端源 TXT 会移入 recycle/，确认备份成功后清理原文件与正文缓存。离线或暂停同步时稍后自动处理。'
+    ? '删除本机缓存和进度，并同步到其他设备。云端源 TXT 会备份到 recycle/，确认备份成功后清理正文缓存；仅在存储服务支持安全删除时移除源 TXT，否则保留。离线或暂停同步时稍后自动处理。'
     : '清除插件保存的正文缓存和阅读进度，原始本地 TXT 文件会保留。';
   $('delete-confirm').hidden = false;
   $('delete-cancel').focus({ preventScroll: true });

@@ -140,7 +140,7 @@ export class CloudSync {
     $('cloud-message').textContent = message || '配置一次，小说、排版与进度在后台自动同步。';
     $('cloud-last').textContent = this.last ? '最近成功：'+new Date(this.last).toLocaleString() : '';
     $('cloud-sync').disabled = !this.config.enabled || this.running;
-    $('library-note').textContent = this.config.hasSecret ? '删除会同步到其他设备；云端源 TXT 移入 recycle/，成功后清理正文缓存。' : '小说保存在本机；删除会清除缓存和进度，保留原始本地 TXT。';
+    $('library-note').textContent = this.config.hasSecret ? '删除会同步到其他设备；云端源 TXT 备份到 recycle/，成功后清理正文缓存；无法安全删除时保留源 TXT。' : '小说保存在本机；删除会清除缓存和进度，保留原始本地 TXT。';
   }
   async save(test = false) {
     if (this.saving) return;
